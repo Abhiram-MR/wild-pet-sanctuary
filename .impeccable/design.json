@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "name": "Wild Pet Sanctuary — Sunlit Field Herbarium",
+  "mode": "experience",
+  "seedReference": "seed:1d779106415e54ff",
+  "typography": {
+    "display": "Bricolage Grotesque",
+    "sans": "Source Sans 3",
+    "mono": "JetBrains Mono"
+  },
+  "themes": {
+    "day": {
+      "bg": "#cfe3e8",
+      "surface": "#f5efe4",
+      "surface2": "#efe7d8",
+      "ink": "#1f2b21",
+      "accent": "#a44c26",
+      "onAccent": "#ffffff",
+      "hairline": "rgba(31, 43, 33, 0.14)",
+      "scrim": "rgba(31, 43, 33, 0.28)"
+    },
+    "moonlight": {
+      "bg": "#0f1722",
+      "surface": "#17202b",
+      "surface2": "#212d3c",
+      "ink": "#e8e4d9",
+      "accent": "#e09f5a",
+      "onAccent": "#17202b",
+      "hairline": "rgba(232, 228, 217, 0.16)",
+      "scrim": "rgba(6, 10, 16, 0.45)"
+    }
+  },
+  "motion": {
+    "spring": { "type": "spring", "stiffness": 420, "damping": 32 },
+    "softSpring": { "type": "spring", "visualDuration": 0.34, "bounce": 0.12 },
+    "compassSpring": { "type": "spring", "stiffness": 170, "damping": 16 }
+  },
+  "zIndex": {
+    "hoverLabel": 10,
+    "chrome": 20,
+    "popover": 30,
+    "journal": 40
+  }
+}

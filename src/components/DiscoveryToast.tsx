@@ -8,35 +8,45 @@ import { CoatDisc, SOFT_SPRING } from './shared';
 interface Toast { id: number; kind: 'discovered' | 'befriended'; speciesId: string; coatIndex: number }
 let seq = 0;
 
-/** Archival stamp that drops in below the header when a species is first met or befriended. */
-export function DiscoveryToast({ engine }: { engine: SanctuaryController }) {
-  const [toast, setToast] = useState<Toast | null>(null);
+/** Archival stamp queue that drops in below the header when a species is first met or befriended. */
+export function DiscoveryToast({ engine, onOpenJournal }: { engine: SanctuaryController; onOpenJournal: (speciesId: string) => void }) {
+  const [queue, setQueue] = useState<Toast[]>([]);
+  const toast = queue[0] ?? null;
 
   useEffect(() => engine.onEvent((e) => {
     if (e.type !== 'discovered' && e.type !== 'befriended') return;
     const sel = engine.getState().selectedAnimal;
     const coatIndex = sel?.speciesId === e.speciesId ? sel.coatIndex : engine.getAnimalsSummary().find((a) => a.speciesId === e.speciesId)?.coatIndex ?? 0;
-    setToast({ id: ++seq, kind: e.type, speciesId: e.speciesId, coatIndex });
+    setQueue((q) => [...q.slice(-2), { id: ++seq, kind: e.type, speciesId: e.speciesId, coatIndex }]);
   }), [engine]);
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3200);
+    const t = setTimeout(() => setQueue((q) => q.slice(1)), 3200);
     return () => clearTimeout(t);
   }, [toast]);
 
   const sp = toast ? SPECIES_BY_ID[toast.speciesId] : null;
   return (
-    <div role="status" aria-live="polite" className="pointer-events-none absolute inset-x-0 top-[max(calc(env(safe-area-inset-top)+4rem),4.25rem)] z-10 flex justify-center px-3 sm:top-20">
+    <div role="status" aria-live="polite" className="pointer-events-none absolute inset-x-0 top-[max(calc(env(safe-area-inset-top)+4rem),4.25rem)] z-20 flex justify-center px-3 sm:top-20">
       <AnimatePresence mode="wait">
         {toast && sp && (
-          <motion.div
+          <motion.button
             key={toast.id}
+            type="button"
+            onClick={() => {
+              const id = toast.speciesId;
+              setQueue((q) => q.slice(1));
+              onOpenJournal(id);
+            }}
+            aria-label={`${toast.kind === 'befriended' ? 'Befriended' : 'New Field Journal entry'}: ${sp.petName} the ${sp.name}. Click to open journal.`}
             initial={{ opacity: 0, y: -14, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -8, scale: 0.98 }}
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.98 }}
             transition={SOFT_SPRING}
-            className="chrome-panel flex max-w-full items-center gap-3 rounded-2xl py-2.5 pr-4 pl-2.5"
+            className="chrome-panel pointer-events-auto flex max-w-full cursor-pointer items-center gap-3 rounded-2xl py-2.5 pr-4 pl-2.5 text-left"
           >
             <CoatDisc speciesId={sp.id} coatIndex={toast.coatIndex} size={44} />
             <div className="min-w-0">
@@ -55,7 +65,7 @@ export function DiscoveryToast({ engine }: { engine: SanctuaryController }) {
                 ? <><Heart className="size-3 fill-accent text-accent" strokeWidth={2} aria-hidden /> Befriended</>
                 : <><Sparkles className="size-3 text-accent" strokeWidth={2} aria-hidden /> New entry</>}
             </motion.span>
-          </motion.div>
+          </motion.button>
         )}
       </AnimatePresence>
     </div>

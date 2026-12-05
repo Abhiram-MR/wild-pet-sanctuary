@@ -7,18 +7,19 @@
   --color-vellum: #f5efe4;
   --color-linen: #efe7d8;
   --color-moss: #1f2b21;
-  --color-cedar: #b95c33;
+  --color-cedar: #a44c26;
   --color-slate-moon: #17202b;
   --color-moon-ink: #e8e4d9;
 }
 
 /* Semantic chrome tokens: Herbarium daylight/golden by default, nocturnal slate under data-theme="moonlight". */
 :root {
+  --bg: #cfe3e8;
   --surface: #f5efe4;
   --surface-2: #efe7d8;
   --ink: #1f2b21;
-  --accent: #b95c33;
-  --on-accent: #ffffff; /* 4.5:1 on terracotta */
+  --accent: #a44c26;
+  --on-accent: #ffffff; /* >=5.7:1 on terracotta, >=4.68:1 on linen */
   --hairline: rgba(31, 43, 33, 0.14);
   --elev: 0 14px 32px -16px rgba(84, 52, 24, 0.45), 0 3px 8px -4px rgba(84, 52, 24, 0.22);
   --scrim: rgba(31, 43, 33, 0.28);
@@ -26,6 +27,7 @@
 }
 
 :root[data-theme="moonlight"] {
+  --bg: #0f1722;
   --surface: #17202b;
   --surface-2: #212d3c;
   --ink: #e8e4d9;
@@ -69,13 +71,15 @@ body,
   height: 100%;
   margin: 0;
   overflow: hidden;
-  background: #cfe3e8;
+  background: var(--bg);
   overscroll-behavior: none;
 }
 
 body {
   font-family: var(--font-sans);
   color: var(--ink);
+  caret-color: var(--accent);
+  text-underline-offset: 3px;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -87,6 +91,11 @@ body {
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+main canvas:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -4px;
 }
 
 /* Field Journal scroller */
@@ -106,11 +115,12 @@ body {
 .swatch-scroll { scrollbar-width: none; }
 .swatch-scroll::-webkit-scrollbar { display: none; }
 
-/* Brass-ticked proportion slider with a cedar thumb. --fill (0-100%) is set inline. */
+/* Brass-ticked proportion slider with a cedar thumb. --fill and --home (0-100%) are set inline. */
 .brass-slider {
   --fill: 50%;
+  --home: 42.85%;
   --track: color-mix(in oklab, var(--ink) 16%, transparent);
-  --tick: color-mix(in oklab, #b08d4a 70%, transparent);
+  --tick: color-mix(in oklab, #b08d4a 75%, transparent);
   appearance: none;
   width: 100%;
   height: 22px;
@@ -121,14 +131,14 @@ body {
   height: 4px;
   border-radius: 999px;
   background:
-    repeating-linear-gradient(90deg, var(--tick) 0 1px, transparent 1px calc(25% - 0.25px)) center / 100% 10px no-repeat,
+    linear-gradient(90deg, transparent calc(var(--home) - 1px), var(--tick) calc(var(--home) - 1px) calc(var(--home) + 1px), transparent calc(var(--home) + 1px)) center / 100% 10px no-repeat,
     linear-gradient(90deg, var(--accent) var(--fill), var(--track) var(--fill));
 }
 .brass-slider::-moz-range-track {
   height: 4px;
   border-radius: 999px;
   background:
-    repeating-linear-gradient(90deg, var(--tick) 0 1px, transparent 1px calc(25% - 0.25px)) center / 100% 10px no-repeat,
+    linear-gradient(90deg, transparent calc(var(--home) - 1px), var(--tick) calc(var(--home) - 1px) calc(var(--home) + 1px), transparent calc(var(--home) + 1px)) center / 100% 10px no-repeat,
     linear-gradient(90deg, var(--accent) var(--fill), var(--track) var(--fill));
 }
 .brass-slider::-webkit-slider-thumb {
@@ -162,6 +172,11 @@ body {
 }
 .sound-bar:nth-child(2) { animation-delay: -0.35s; animation-duration: 0.9s; }
 .sound-bar:nth-child(3) { animation-delay: -0.7s; animation-duration: 1.3s; }
+.sound-bar-live {
+  animation-duration: 0.58s;
+}
+.sound-bar-live:nth-child(2) { animation-duration: 0.48s; }
+.sound-bar-live:nth-child(3) { animation-duration: 0.68s; }
 @keyframes sound-bar {
   0%, 100% { transform: scaleY(0.35); }
   50% { transform: scaleY(1); }
@@ -170,5 +185,5 @@ body {
 /* MotionConfig only governs Motion; CSS motion gets its own guard. */
 @media (prefers-reduced-motion: reduce) {
   .sound-bar { animation: none; transform: scaleY(0.6); }
-  .chrome-fade, .brass-slider::-webkit-slider-thumb { transition: none; }
+  .chrome-fade, .brass-slider::-webkit-slider-thumb, .brass-slider::-moz-range-thumb { transition: none; }
 }

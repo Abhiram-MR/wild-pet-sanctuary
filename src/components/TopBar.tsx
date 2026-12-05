@@ -1,16 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { BookOpen, Compass, Maximize2, Minimize2, Moon, Sun, Sunset, Volume2, VolumeX } from 'lucide-react';
+import { BookOpen, Maximize2, Minimize2, Moon, Sun, Sunset, Volume2, VolumeX } from 'lucide-react';
 import { BIOMES } from '../data/species';
 import type { LightingMode, SanctuaryController } from '../engine/types';
-import { SPRING, TOTAL_SPECIES, useSanctuary } from './shared';
+import { COMPASS_SPRING, SOFT_SPRING, SPRING, TOTAL_SPECIES, useSanctuary } from './shared';
 
-const LIGHTING: { mode: LightingMode; label: string; Icon: typeof Sun }[] = [
-  { mode: 'daylight', label: 'Sun', Icon: Sun },
-  { mode: 'golden', label: 'Golden', Icon: Sunset },
-  { mode: 'moonlight', label: 'Moon', Icon: Moon },
+const LIGHTING: { mode: LightingMode; label: string; aria: string; Icon: typeof Sun }[] = [
+  { mode: 'daylight', label: 'Sun', aria: 'Daylight', Icon: Sun },
+  { mode: 'golden', label: 'Golden', aria: 'Golden hour', Icon: Sunset },
+  { mode: 'moonlight', label: 'Moon', aria: 'Moonlight', Icon: Moon },
 ];
-const NEEDLE: Record<string, number> = { N: 0, E: 90, S: 180, W: 270 };
+const NEEDLE_DEG: Record<string, number> = { N: 0, E: 90, S: 180, W: 270 };
 
 interface Props {
   engine: SanctuaryController;
@@ -24,17 +24,64 @@ export function TopBar({ engine, soundOn, onToggleSound, journalOpen, onOpenJour
   const biome = useSanctuary(engine, (s) => s.activeBiome);
   const lighting = useSanctuary(engine, (s) => s.lightingMode);
   const met = useSanctuary(engine, (s) => Object.keys(s.discovered).length);
+  const isPetting = useSanctuary(engine, (s) => !!s.selectedAnimal?.isPetting);
+  const bliss = useSanctuary(engine, (s) => s.selectedAnimal?.bliss ?? 0);
   const { bearing, name } = BIOMES[biome];
 
+  // Shortest-path cumulative rotation so the magnetic compass needle never spins 270deg backward.
+  const angleRef = useRef(NEEDLE_DEG[bearing] ?? 180);
+  const [needleAngle, setNeedleAngle] = useState(angleRef.current);
+  useEffect(() => {
+    const target = NEEDLE_DEG[bearing] ?? 0;
+    const curMod = ((angleRef.current % 360) + 360) % 360;
+    const delta = ((target - curMod + 540) % 360) - 180;
+    if (delta !== 0) {
+      angleRef.current += delta;
+      setNeedleAngle(angleRef.current);
+    }
+  }, [bearing]);
+
+  // One-time subtle sound discovery nudge when bliss climbs while muted.
+  const nudgedRef = useRef(false);
+  const [soundNudge, setSoundNudge] = useState(false);
+  useEffect(() => {
+    if (soundOn) {
+      setSoundNudge(false);
+      nudgedRef.current = true;
+      return;
+    }
+    if (!nudgedRef.current && bliss > 0.35) {
+      nudgedRef.current = true;
+      setSoundNudge(true);
+    }
+  }, [bliss, soundOn]);
+  useEffect(() => {
+    if (!soundNudge) return;
+    const t = setTimeout(() => setSoundNudge(false), 4500);
+    return () => clearTimeout(t);
+  }, [soundNudge]);
+
+  const lightBtns = useRef<(HTMLButtonElement | null)[]>([]);
+  const onLightKey = (e: KeyboardEvent) => {
+    const d = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+    if (!d) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const cur = LIGHTING.findIndex((l) => l.mode === lighting);
+    const next = (cur + d + LIGHTING.length) % LIGHTING.length;
+    engine.setLightingMode(LIGHTING[next].mode);
+    lightBtns.current[next]?.focus();
+  };
+
   return (
-    <header className="pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between gap-2 px-3 pt-[max(env(safe-area-inset-top),0.75rem)] sm:px-4 sm:pt-4">
-      <div className="chrome-pill chrome-fade pointer-events-auto flex min-w-0 items-center gap-2.5 rounded-full py-1.5 pr-4 pl-1.5">
+    <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-1.5 px-2.5 pt-[max(env(safe-area-inset-top),0.75rem)] sm:gap-2 sm:px-4 sm:pt-4">
+      <div className="chrome-pill chrome-fade pointer-events-auto flex min-w-0 items-center gap-2 rounded-full py-1 pr-3 pl-1 sm:gap-2.5 sm:py-1.5 sm:pr-4 sm:pl-1.5">
         <Emblem />
         <div className="min-w-0 leading-tight">
           <h1 className="hidden font-display text-[15px] font-semibold tracking-tight sm:block">Wild Pet Sanctuary</h1>
           <p className="flex items-center gap-1.5 text-[13px] text-ink/75">
-            <motion.span aria-hidden animate={{ rotate: NEEDLE[bearing] ?? 0 }} transition={SPRING} className="inline-flex">
-              <Compass className="size-3.5" strokeWidth={2} />
+            <motion.span aria-hidden animate={{ rotate: needleAngle }} transition={COMPASS_SPRING} className="inline-flex">
+              <CompassNeedle />
             </motion.span>
             <span className="font-mono tabular-nums">{bearing}</span>
             <span aria-hidden className="hidden sm:inline">·</span>
@@ -43,18 +90,26 @@ export function TopBar({ engine, soundOn, onToggleSound, journalOpen, onOpenJour
         </div>
       </div>
 
-      <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
-        <div role="radiogroup" aria-label="Time of day" className="chrome-pill chrome-fade flex rounded-full p-1">
-          {LIGHTING.map(({ mode, label, Icon }) => {
+      <div className="pointer-events-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
+        <div
+          role="radiogroup"
+          aria-label="Time of day"
+          onKeyDown={onLightKey}
+          className="chrome-pill chrome-fade flex rounded-full p-0.5 sm:p-1"
+        >
+          {LIGHTING.map(({ mode, label, aria, Icon }, idx) => {
             const on = lighting === mode;
             return (
               <button
                 key={mode}
+                ref={(el) => { lightBtns.current[idx] = el; }}
                 role="radio"
                 aria-checked={on}
-                aria-label={label}
+                aria-label={aria}
+                title={aria}
+                tabIndex={on ? 0 : -1}
                 onClick={() => engine.setLightingMode(mode)}
-                className={`relative flex h-8 items-center gap-1.5 rounded-full px-2.5 text-sm font-semibold transition-colors ${on ? 'text-surface' : 'text-ink/75 hover:text-ink'}`}
+                className={`relative flex h-9 items-center gap-1.5 rounded-full px-2 text-sm font-semibold transition-colors sm:h-8 sm:px-2.5 ${on ? 'text-surface' : 'text-ink/75 hover:text-ink'}`}
               >
                 {on && <motion.span layoutId="lighting-indicator" transition={SPRING} className="absolute inset-0 rounded-full bg-ink" />}
                 <Icon className="relative size-4" strokeWidth={2} aria-hidden />
@@ -64,39 +119,63 @@ export function TopBar({ engine, soundOn, onToggleSound, journalOpen, onOpenJour
           })}
         </div>
 
-        <motion.button
-          layout
-          transition={SPRING}
-          aria-pressed={soundOn}
-          aria-label="Comfort sounds"
-          onClick={onToggleSound}
-          className="chrome-pill chrome-fade flex h-10 items-center gap-1.5 rounded-full px-3"
-        >
-          <motion.span layout="position" className="inline-flex">
-            {soundOn ? <Volume2 className="size-4" strokeWidth={2} /> : <VolumeX className="size-4 text-ink/75" strokeWidth={2} />}
-          </motion.span>
-          <AnimatePresence initial={false}>
-            {soundOn && (
+        <div className="relative">
+          <motion.button
+            layout
+            transition={SPRING}
+            aria-pressed={soundOn}
+            aria-label={soundOn ? 'Mute comfort sounds (M)' : 'Enable comfort sounds (M)'}
+            title={soundOn ? 'Mute comfort sounds (M)' : 'Hear purrs & breeze (M)'}
+            onClick={onToggleSound}
+            className={`chrome-pill chrome-fade flex h-10 items-center gap-1.5 rounded-full px-2.5 sm:px-3 ${soundNudge ? 'ring-2 ring-accent' : ''}`}
+          >
+            <motion.span layout="position" className="inline-flex">
+              {soundOn ? <Volume2 className="size-4" strokeWidth={2} /> : <VolumeX className="size-4 text-ink/75" strokeWidth={2} />}
+            </motion.span>
+            <AnimatePresence initial={false} mode="popLayout">
+              {soundOn && (
+                <motion.span
+                  key="eq"
+                  aria-hidden
+                  initial={{ opacity: 0, scaleX: 0 }}
+                  animate={{ opacity: 1, scaleX: 1 }}
+                  exit={{ opacity: 0, scaleX: 0 }}
+                  transition={SOFT_SPRING}
+                  style={{ originX: 0 }}
+                  className="flex h-3 items-end gap-[2px]"
+                >
+                  {[0, 1, 2].map((i) => (
+                    <span key={i} className={`sound-bar block h-full w-[3px] rounded-full bg-accent ${isPetting ? 'sound-bar-live' : ''}`} />
+                  ))}
+                </motion.span>
+              )}
+            </AnimatePresence>
+          </motion.button>
+
+          <AnimatePresence>
+            {soundNudge && (
               <motion.span
-                aria-hidden
-                initial={{ opacity: 0, width: 0 }}
-                animate={{ opacity: 1, width: 'auto' }}
-                exit={{ opacity: 0, width: 0 }}
-                transition={SPRING}
-                className="flex h-3 items-end gap-[2px] overflow-hidden"
+                key="nudge"
+                role="status"
+                initial={{ opacity: 0, y: -4, scale: 0.94 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -2, scale: 0.96 }}
+                transition={SOFT_SPRING}
+                className="pointer-events-none absolute top-full right-0 mt-1.5 rounded-full bg-ink px-2.5 py-1 text-xs font-semibold whitespace-nowrap text-surface"
               >
-                {[0, 1, 2].map((i) => <span key={i} className="sound-bar block h-full w-[3px] rounded-full bg-accent" />)}
+                Hear purrs &amp; breeze
               </motion.span>
             )}
           </AnimatePresence>
-        </motion.button>
+        </div>
 
         <button
           aria-haspopup="dialog"
           aria-expanded={journalOpen}
           aria-label={`Field Journal, ${met} of ${TOTAL_SPECIES} met`}
+          title="Field Journal (J)"
           onClick={onOpenJournal}
-          className="chrome-pill chrome-fade flex h-10 items-center gap-2 rounded-full px-3 text-sm font-semibold"
+          className="chrome-pill chrome-fade flex h-10 items-center gap-1.5 rounded-full px-2.5 text-sm font-semibold sm:gap-2 sm:px-3"
         >
           <BookOpen className="size-4" strokeWidth={2} aria-hidden />
           <span className="font-mono text-[13px] tabular-nums">{met}/{TOTAL_SPECIES}</span>
@@ -124,11 +203,23 @@ function FullscreenButton() {
     <button
       aria-label={full ? 'Exit fullscreen' : 'Enter fullscreen'}
       aria-pressed={full}
+      title={full ? 'Exit fullscreen' : 'Fullscreen'}
       onClick={toggle}
       className="chrome-pill chrome-fade hidden size-10 place-items-center rounded-full sm:grid"
     >
       {full ? <Minimize2 className="size-4" strokeWidth={2} /> : <Maximize2 className="size-4" strokeWidth={2} />}
     </button>
+  );
+}
+
+/** True 12-o'clock Herbarium compass needle: North tip accented in terracotta/amber. */
+function CompassNeedle() {
+  return (
+    <svg viewBox="0 0 16 16" className="size-3.5" fill="none" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeOpacity={0.55} />
+      <polygon points="8,2.6 9.8,8 6.2,8" fill="var(--accent)" />
+      <polygon points="8,13.4 9.8,8 6.2,8" fill="currentColor" fillOpacity={0.45} />
+    </svg>
   );
 }
 

@@ -99,7 +99,7 @@ export class SanctuaryEngine implements SanctuaryController {
     // Alpha-to-coverage fur writes strand alpha (<1) into the drawing buffer, and three always creates an alpha context.
     // The browser composites premultiplied (rgb + (1 - a) * backdrop): an opaque black backdrop shows exactly the
     // MSAA-resolved colour; the page's cream showed through every fur pixel (grey wash, pale halos, blown-out white coats).
-    canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none;outline:none;cursor:grab;background:#000';
+    canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none;cursor:grab;background:#000';
     canvas.tabIndex = 0;
     canvas.setAttribute('aria-label', 'Wild Pet Sanctuary 3D scene. Arrow keys pick an animal, Space pets its back, T strokes the tail, Escape returns to roaming.');
     container.appendChild(canvas);
@@ -514,6 +514,11 @@ export class SanctuaryEngine implements SanctuaryController {
   }
 
   private onKeyDown = (e: KeyboardEvent) => {
+    if (e.defaultPrevented) return;
+    if (document.querySelector('[role="dialog"][aria-modal="true"]')) {
+      this.keys.clear();
+      return;
+    }
     const el = e.target as HTMLElement | null;
     if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
     const onButton = !!el && /^(BUTTON|A)$/.test(el.tagName);
@@ -524,6 +529,7 @@ export class SanctuaryEngine implements SanctuaryController {
         if (this.focused) { e.preventDefault(); if (!e.repeat && !this.kbStroke) this.triggerKeyboardPet('back'); }
         break;
       case 'KeyT':
+        if (onButton) return;
         if (this.focused && !e.repeat) this.triggerKeyboardPet('tail');
         break;
       case 'Escape':
