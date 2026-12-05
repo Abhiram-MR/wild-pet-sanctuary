@@ -1,0 +1,174 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Source Sans 3", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --color-vellum: #f5efe4;
+  --color-linen: #efe7d8;
+  --color-moss: #1f2b21;
+  --color-cedar: #b95c33;
+  --color-slate-moon: #17202b;
+  --color-moon-ink: #e8e4d9;
+}
+
+/* Semantic chrome tokens: Herbarium daylight/golden by default, nocturnal slate under data-theme="moonlight". */
+:root {
+  --surface: #f5efe4;
+  --surface-2: #efe7d8;
+  --ink: #1f2b21;
+  --accent: #b95c33;
+  --on-accent: #ffffff; /* 4.5:1 on terracotta */
+  --hairline: rgba(31, 43, 33, 0.14);
+  --elev: 0 14px 32px -16px rgba(84, 52, 24, 0.45), 0 3px 8px -4px rgba(84, 52, 24, 0.22);
+  --scrim: rgba(31, 43, 33, 0.28);
+  color-scheme: light;
+}
+
+:root[data-theme="moonlight"] {
+  --surface: #17202b;
+  --surface-2: #212d3c;
+  --ink: #e8e4d9;
+  --accent: #e09f5a;
+  --on-accent: #17202b;
+  --hairline: rgba(232, 228, 217, 0.16);
+  --elev: 0 16px 36px -16px rgba(0, 0, 0, 0.7), 0 3px 8px -4px rgba(0, 0, 0, 0.45);
+  --scrim: rgba(6, 10, 16, 0.45);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-ink: var(--ink);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-hairline: var(--hairline);
+  --color-scrim: var(--scrim);
+  --shadow-elev: var(--elev);
+}
+
+/* Elevation is declared once per surface: small pills sit on a hairline, floating panels on a warm shadow. */
+@utility chrome-pill {
+  background-color: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--hairline);
+}
+@utility chrome-panel {
+  background-color: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--elev);
+}
+@utility chrome-fade {
+  transition: background-color 0.45s ease, color 0.45s ease, border-color 0.45s ease, box-shadow 0.45s ease;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: #cfe3e8;
+  overscroll-behavior: none;
+}
+
+body {
+  font-family: var(--font-sans);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Field Journal scroller */
+.journal-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--ink) 26%, transparent) transparent;
+}
+.journal-scroll::-webkit-scrollbar { width: 8px; }
+.journal-scroll::-webkit-scrollbar-track { background: transparent; }
+.journal-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, var(--ink) 26%, transparent);
+  border-radius: 999px;
+  border: 2px solid var(--surface);
+}
+
+/* Horizontal coat-swatch row: scrollable on narrow screens without a visible bar */
+.swatch-scroll { scrollbar-width: none; }
+.swatch-scroll::-webkit-scrollbar { display: none; }
+
+/* Brass-ticked proportion slider with a cedar thumb. --fill (0-100%) is set inline. */
+.brass-slider {
+  --fill: 50%;
+  --track: color-mix(in oklab, var(--ink) 16%, transparent);
+  --tick: color-mix(in oklab, #b08d4a 70%, transparent);
+  appearance: none;
+  width: 100%;
+  height: 22px;
+  background: transparent;
+  cursor: pointer;
+}
+.brass-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background:
+    repeating-linear-gradient(90deg, var(--tick) 0 1px, transparent 1px calc(25% - 0.25px)) center / 100% 10px no-repeat,
+    linear-gradient(90deg, var(--accent) var(--fill), var(--track) var(--fill));
+}
+.brass-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background:
+    repeating-linear-gradient(90deg, var(--tick) 0 1px, transparent 1px calc(25% - 0.25px)) center / 100% 10px no-repeat,
+    linear-gradient(90deg, var(--accent) var(--fill), var(--track) var(--fill));
+}
+.brass-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -7px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 3px solid var(--surface);
+  box-shadow: 0 0 0 1px var(--hairline), 0 2px 5px -1px rgba(60, 36, 16, 0.4);
+  transition: transform 0.15s ease;
+}
+.brass-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 3px solid var(--surface);
+  box-shadow: 0 0 0 1px var(--hairline), 0 2px 5px -1px rgba(60, 36, 16, 0.4);
+}
+.brass-slider:active::-webkit-slider-thumb { transform: scale(1.12); }
+.brass-slider:focus-visible { outline: none; }
+.brass-slider:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--accent); outline-offset: 2px; }
+.brass-slider:focus-visible::-moz-range-thumb { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Live sound bars on the audio toggle */
+.sound-bar {
+  transform-origin: bottom;
+  animation: sound-bar 1.1s ease-in-out infinite;
+}
+.sound-bar:nth-child(2) { animation-delay: -0.35s; animation-duration: 0.9s; }
+.sound-bar:nth-child(3) { animation-delay: -0.7s; animation-duration: 1.3s; }
+@keyframes sound-bar {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
+}
+
+/* MotionConfig only governs Motion; CSS motion gets its own guard. */
+@media (prefers-reduced-motion: reduce) {
+  .sound-bar { animation: none; transform: scaleY(0.6); }
+  .chrome-fade, .brass-slider::-webkit-slider-thumb { transition: none; }
+}
