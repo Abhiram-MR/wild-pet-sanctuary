@@ -5,6 +5,8 @@ import { AnimalAgent } from './AnimalAgent';
 import { createContactShadows, raycastHulls, worldDirToRest, worldToRest, type HullHit } from './AnimalFactory';
 import { FOCUS_SHELLS, LOD_SHELLS, furShared } from './FurShader';
 import { PettingHand, type HandContact } from './PettingHand';
+import type { PostPipeline } from './PostPipeline';
+import { QualityManager } from './QualityManager';
 import { SanctuaryWorld, mulberry32 } from './WorldBuilder';
 import type {
   AnimalSummary, BodyParams, DiscoveryRecord, LightingMode, SanctuaryController, SanctuaryEvent, SanctuaryState, SelectedAnimal,
@@ -57,6 +59,9 @@ export class SanctuaryEngine implements SanctuaryController {
 
   private controls: OrbitControls;
   private hand: PettingHand;
+  readonly quality: QualityManager;
+  private stats: { update(): void; dom: HTMLElement; dispose(): void } | null = null;
+  private post: PostPipeline | null = null;
   private contactShadows: THREE.InstancedMesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
   private occRay = new THREE.Raycaster();
   private timer = new THREE.Timer();
@@ -86,11 +91,11 @@ export class SanctuaryEngine implements SanctuaryController {
   private disc: Record<string, DiscoveryRecord> = loadDiscovered();
   private discChanged = false;
   private discUnsaved = false;
+  private shadowFrame = 0;
   private disposed = false;
 
   constructor(private container: HTMLElement) {
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.AgXToneMapping;
@@ -104,10 +109,22 @@ export class SanctuaryEngine implements SanctuaryController {
     canvas.setAttribute('aria-label', 'Wild Pet Sanctuary 3D scene. Arrow keys pick an animal, Space pets its back, T strokes the tail, Escape returns to roaming.');
     container.appendChild(canvas);
     this.renderer = renderer;
+    this.quality = new QualityManager(renderer, () => this.resize());
+    if (new URLSearchParams(location.search).has('perf')) {
+      void this.initStats();
+      (window as unknown as { __wps: SanctuaryEngine }).__wps = this; // perf/screenshot harness hook
+    }
 
     this.camera = new THREE.PerspectiveCamera(48, 1, 0.05, 1500);
-    this.world = new SanctuaryWorld(this.scene);
+    this.world = new SanctuaryWorld(this.scene, this.quality.tier, renderer);
     this.world.bakeEnvironment(renderer);
+    void this.world.whenReady().then(() => { if (!this.disposed) { this.world.bakeProbes(); this.world.prewarmReflection(renderer, this.camera); } });
+    // High tier only, loaded on demand so tier 0/1 never download postprocessing + N8AO.
+    if (this.quality.tier === 2) void import('./PostPipeline').then(({ PostPipeline }) => {
+      if (this.disposed) return;
+      this.post = new PostPipeline(renderer, this.scene, this.camera);
+      this.resize();
+    });
 
     const rand = mulberry32(42);
     SPECIES.forEach((sp) => {
@@ -189,8 +206,11 @@ export class SanctuaryEngine implements SanctuaryController {
     this.focused = a;
     a.focused = true;
     a.lookAt = this.camera.position;
-    (a.rig.fur.geometry as THREE.InstancedBufferGeometry).instanceCount = FOCUS_SHELLS;
-    a.rig.furSkin.setShells(FOCUS_SHELLS);
+    const bird = a.species.plan === 'bird';
+    const focusShells = bird ? 1 : this.quality.tier === 0 ? 14 : FOCUS_SHELLS;
+    (a.rig.fur.geometry as THREE.InstancedBufferGeometry).instanceCount = focusShells;
+    a.rig.furSkin.setShells(focusShells);
+    a.rig.fins.visible = this.quality.tier > 0 && a.species.plan !== 'bird'; // hair fins read as bristles on plumage
 
     // Present a comfortable 3/4 broadside toward the camera, from a bearing with a clear sightline.
     const { yaw: camYaw, elev } = this.clearYaw(a, Math.atan2(this.camera.position.x - a.pos.x, this.camera.position.z - a.pos.z));
@@ -295,6 +315,7 @@ export class SanctuaryEngine implements SanctuaryController {
     if (this.disposed) return;
     this.disposed = true;
     this.saveDiscovered();
+    this.post?.dispose();
     this.renderer.setAnimationLoop(null);
     const c = this.renderer.domElement;
     c.removeEventListener('pointerdown', this.onPointerDown);
@@ -307,6 +328,8 @@ export class SanctuaryEngine implements SanctuaryController {
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
     this.ro.disconnect();
+    this.stats?.dom.remove();
+    this.stats?.dispose();
     this.controls.dispose();
     this.timer.dispose();
     for (const a of this.agents) a.dispose();
@@ -580,8 +603,10 @@ export class SanctuaryEngine implements SanctuaryController {
     a.pet = null;
     a.lookAt = null;
     a.rig.furSkin.clearStrokes();
-    a.rig.furSkin.setShells(LOD_SHELLS);
-    (a.rig.fur.geometry as THREE.InstancedBufferGeometry).instanceCount = LOD_SHELLS;
+    const shells = a.species.plan === 'bird' ? 1 : LOD_SHELLS;
+    a.rig.furSkin.setShells(shells);
+    a.rig.fins.visible = false;
+    (a.rig.fur.geometry as THREE.InstancedBufferGeometry).instanceCount = shells;
     this.focused = null;
     this.kbStroke = null;
     this.stroking = false;
@@ -748,13 +773,28 @@ export class SanctuaryEngine implements SanctuaryController {
   private resize() {
     const w = Math.max(1, this.container.clientWidth), h = Math.max(1, this.container.clientHeight);
     this.renderer.setSize(w, h, false);
+    this.post?.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
 
+  /** `?perf=1`: stats-gl FPS / CPU / GPU panels, loaded on demand. */
+  private async initStats() {
+    const { default: Stats } = await import('stats-gl');
+    if (this.disposed) return;
+    const stats = new Stats({ trackGPU: true });
+    await stats.init(this.renderer);
+    if (this.disposed) { stats.dispose(); return; }
+    stats.dom.style.cssText += ';position:fixed;left:8px;top:80px;z-index:50';
+    document.body.appendChild(stats.dom);
+    this.stats = stats;
+  }
+
   private tick = () => {
     this.timer.update();
-    const dt = Math.min(this.timer.getDelta(), 1 / 20);
+    const raw = this.timer.getDelta();
+    this.quality.update(raw);
+    const dt = Math.min(raw, 1 / 20);
     this.time += dt;
     furShared.uTime.value = this.time;
     this.updateCamera(dt);
@@ -766,14 +806,38 @@ export class SanctuaryEngine implements SanctuaryController {
       const clear = Math.max(4, Math.hypot(c.x - f.x, c.z - f.z) + 2);
       for (const a of this.agents) a.giveSpace(f, clear);
     }
-    for (const a of this.agents) a.update(dt, this.time, this.world, this.agents);
+    const cp = this.camera.position, tier = this.quality.tier;
+    for (const a of this.agents) {
+      a.update(dt, this.time, this.world, this.agents);
+      if (a !== this.focused && a.species.plan !== 'bird') {
+        // Distance-based fur shell LOD: far roam silhouettes read cleanly with 1 shell (skipping 3D strand noise).
+        const dSq = a.pos.distanceToSquared(cp);
+        const shells = tier === 0
+          ? (dSq < 100 ? 2 : 1)
+          : tier === 1
+            ? (dSq < 144 ? LOD_SHELLS : dSq < 400 ? 2 : 1)
+            : (dSq < 324 ? LOD_SHELLS : dSq < 1024 ? 2 : 1);
+        const fg = a.rig.fur.geometry as THREE.InstancedBufferGeometry;
+        if (fg.instanceCount !== shells) { fg.instanceCount = shells; a.rig.furSkin.setShells(shells); }
+      }
+    }
     const cs = this.contactShadows, op = cs.geometry.getAttribute('aOpacity') as THREE.InstancedBufferAttribute;
     this.agents.forEach((a, i) => { op.setX(i, a.groundShadow(_m4, this.world)); cs.setMatrixAt(i, _m4); });
     op.needsUpdate = true;
     cs.instanceMatrix.needsUpdate = true;
     this.world.update(dt, this.camera, this.controls.target, this.agents, this.focused ? { pos: this.focused.pos, camera: this.camera.position } : null);
     this.renderer.toneMappingExposure = this.world.exposure;
-    this.renderer.render(this.scene, this.camera);
+    this.camera.updateMatrixWorld();
+    this.world.renderReflection(this.renderer, this.camera, this.focused ? [this.contactShadows, this.focused.rig.fins] : [this.contactShadows], this.agents);
+    if (tier === 0 && !this.focused) {
+      this.renderer.shadowMap.autoUpdate = false;
+      this.renderer.shadowMap.needsUpdate = (this.shadowFrame++ & 1) === 0;
+    } else {
+      this.renderer.shadowMap.autoUpdate = true;
+    }
+    if (this.post) this.post.render(dt, this.focused ? this.focused.pos : null);
+    else this.renderer.render(this.scene, this.camera);
+    this.stats?.update();
     this.emitContinuous(dt);
   };
 }

@@ -65,10 +65,10 @@ vec3 furCoat(vec3 p, vec3 n, vec4 part, vec3 loc, float h) {
   float face = max(max(head, muzzle), cheek);
   float kind = uFeatD.w;
   vec3 q = p * uFeatD.z + uPatternSeed;
-  float nz = furFbm(q * 3.0);
   vec3 c = uColBase;
 
   if (kind > 0.5 && kind < 1.5) {            // tabby: mackerel stripes, ringed legs & tail, forehead lines
+    float nz = furFbm(q * 3.0);
     float coord = body * p.z * 11.0 * uFeatD.z + (leg + tail) * along * 7.0 + face * loc.x * 4.0 + wing * along * 6.0;
     float s = smoothstep(0.42, 0.72, sin(coord * 3.1416 + (nz - 0.5) * 3.5) * 0.5 + 0.5);
     float top = mix(1.0, smoothstep(-0.5, 0.2, n.y), body) * (1.0 - face * smoothstep(0.2, 0.7, loc.z) * 0.7);
@@ -77,11 +77,11 @@ vec3 furCoat(vec3 p, vec3 n, vec4 part, vec3 loc, float h) {
     c = mix(c, uColSecond, smoothstep(0.54, 0.6, furFbm(q * 1.5)));
     c = mix(c, uColAccent, smoothstep(0.58, 0.64, furFbm(q * 1.8 + 41.0)));
   } else if (kind > 2.5 && kind < 3.5) {     // spots: fawn dapples, appaloosa, owl flecks
-    float d = furCells(q * 7.0 + nz * 0.5);
+    float d = furCells(q * 7.0 + furFbm(q * 3.0) * 0.5);
     float top = (body + wing + tail) > 0.5 ? smoothstep(-0.35, 0.3, n.y) : 0.6;
     c = mix(c, uColLight, (1.0 - smoothstep(0.16, 0.26, d)) * top);
   } else if (kind > 3.5 && kind < 4.5) {     // rosettes: broken rings with warmer centres
-    float d = furCells(q * 5.0 + nz * 0.7);
+    float d = furCells(q * 5.0 + furFbm(q * 3.0) * 0.7);
     float ring = smoothstep(0.2, 0.28, d) * (1.0 - smoothstep(0.36, 0.46, d));
     float broken = smoothstep(0.3, 0.55, furNoise(q * 14.0));
     c = mix(c, uColSecond, (1.0 - smoothstep(0.1, 0.28, d)) * 0.5);
@@ -167,12 +167,27 @@ uniform float uStrokeT[${MAX_STROKES}]; // birth time
 uniform int uStrokeCount;
 varying vec3 vFurPos; varying vec3 vFurNormal; varying vec4 vFurPart; varying vec3 vFurLocal;
 varying float vShell; varying vec3 vStrandView; varying float vRuffle; varying float vComb;
+#ifdef FUR_FIN
+attribute vec2 furFin; // x arc length along the coat edge (randomly offset), y 0 root .. 1 tip
+varying vec2 vFin;     // x arc length, y silhouette fade
+#endif
+#ifdef FUR_FEATHER
+varying vec3 vFeatherFlow; varying vec3 vFeatherFlowView; // rest-space / view-space coat flow
+#endif
 ${FUR_NOISE}
 `;
 
 const VERT_SHELL = /* glsl */ `
+#ifdef FUR_FIN
+// Fins only matter where the coat edge is on the silhouette (N perpendicular to V); elsewhere the tip collapses onto the
+// root so the quad has zero area and costs no fragments.
+float finFacing = abs(dot(normalize(transformedNormal), normalize((modelViewMatrix * skinMatrix * vec4(position, 1.0)).xyz)));
+vFin = vec2(furFin.x, smoothstep(0.26, 0.08, finFacing));
+float furH = furFin.y * step(0.01, vFin.y);
+#else
 // Slightly non-linear spacing packs more shells near the tips, where the strands taper.
 float furH = pow(float(gl_InstanceID) / max(uShellCount - 1.0, 1.0), 0.9);
+#endif
 vec3 furN = normalize(normal);
 vec3 furF = furFlow - furN * dot(furFlow, furN);
 furF = dot(furF, furF) > 1e-6 ? normalize(furF) : vec3(0.0);
@@ -202,11 +217,13 @@ for (int i = 0; i < ${MAX_STROKES}; i++) {
 }
 furPress = clamp(furPress, 0.0, 1.0); furRuffle = clamp(furRuffle, 0.0, 1.0); furComb = clamp(furComb, 0.0, 1.0);
 float furLift = (1.0 - furPress * 0.6) * (1.0 - furComb * 0.3) * (1.0 + furRuffle * 0.4);
-vec3 furTip = furF * (uLay * (1.0 + furComb * 0.9) * (1.0 - furRuffle * 0.8) + furWave * 0.07 * uBreeze)
+// Real hair leaves the skin at a shallow angle, so most of its length runs along the coat's flow, not straight out.
+float furLay = uLay * 1.5 + 0.15;
+vec3 furTip = furF * (furLay * (1.0 + furComb * 0.9) * (1.0 - furRuffle * 0.8) + furWave * 0.07 * uBreeze)
             + furG * 0.3 + furBend * 1.7;
 vec3 furRnd = furHash33(floor(position * 70.0)) * 2.0 - 1.0;
 furTip += (furRnd - furN * dot(furRnd, furN)) * furRuffle * 0.9;
-transformed += furN * (furLen * furH * furLift) + furTip * (furLen * furH * furH);
+transformed += furN * (furLen * furH * furLift * (1.0 - 0.3 * uLay)) + furTip * (furLen * furH * furH);
 
 vFurPos = position; vFurNormal = furN; vFurPart = furPart; vFurLocal = furLocal; vShell = furH;
 vRuffle = furRuffle; vComb = furComb;
@@ -215,6 +232,10 @@ vec3 furStrandObj = normalize(furN * furLift + furTip * 2.0 * max(furH, 0.35));
 furStrandObj = (skinMatrix * vec4(furStrandObj, 0.0)).xyz;
 #endif
 vStrandView = normalize((modelViewMatrix * vec4(furStrandObj, 0.0)).xyz);
+#ifdef FUR_FEATHER
+vFeatherFlow = furF;
+vFeatherFlowView = (modelViewMatrix * skinMatrix * vec4(furF, 0.0)).xyz;
+#endif
 `;
 
 const FRAG_DECL = /* glsl */ `
@@ -222,6 +243,14 @@ uniform float uRootShade; uniform float uSpecStrength; uniform vec3 uRimColor;
 varying vec3 vFurPos; varying vec3 vFurNormal; varying vec4 vFurPart; varying vec3 vFurLocal;
 varying float vShell; varying vec3 vStrandView; varying float vRuffle; varying float vComb;
 float furGuardG = 0.0; // 1 where a guard hair (not undercoat) owns the fragment; set in main, read by RE_Direct_Fur
+#ifdef FUR_FIN
+varying vec2 vFin;
+#endif
+#ifdef FUR_FEATHER
+varying vec3 vFeatherFlow; varying vec3 vFeatherFlowView;
+float furFeatherBend = 0.0; // feather surface tilt along the flow (curved vanes, lifted when ruffled)
+float furIrid = 0.0;        // thin-film iridescence weight (drake crown)
+#endif
 ${FUR_NOISE}
 ${FUR_COAT}
 ${FUR_STRAND}
@@ -231,12 +260,63 @@ const FRAG_COLOR = /* glsl */ `
 float furA = 1.0;
 vec3 furNrm = normalize(vFurNormal);
 float furAA = length(fwidth(vFurPos * uDensity)) * 0.6 + 0.015;
+#ifdef FUR_FIN
+// A fin is a cross-section through the coat at the silhouette: tapered hairs of random length standing on the edge.
+float finQ = vFin.x * uDensity * 0.8;
+vec3 finR = furHash33(vec3(floor(finQ), vFurPart.x, 7.0));
+float finT = vShell / mix(0.3, 0.95, finR.y);
+float finAA = fwidth(finQ) * 0.7 + 0.02;
+float finRad = uThickness * 0.6 * (1.0 - finT);
+// Curly coats (wool) kink along the hair instead of standing as straight quills.
+float finX = fract(finQ) - 0.5 - (finR.x - 0.5) * 0.4 + sin(vShell * 14.0 + finR.z * 6.28) * 0.3 * uCurl * vShell;
+furA = finT < 1.0 ? (1.0 - smoothstep(finRad - finAA, finRad + finAA, abs(finX))) * vFin.y * step(0.35, finR.z) : 0.0;
+furGuardG = step(0.6, finR.z);
+if (furA < 0.04) discard;
+#else
 if (vShell > 0.001) {
   furA = furStrand(vFurPos, furNrm, vShell, vRuffle, vComb, furAA, furGuardG);
   if (furA < 0.04) discard;
 }
+#endif
 vec3 furCol = furCoat(vFurPos, furNrm, vFurPart, vFurLocal, vShell);
-furCol *= (0.9 + 0.2 * furHash13(floor(vFurPos * uDensity))) * mix(uRootShade, 1.0, smoothstep(0.0, 0.85, vShell));
+furCol *= 0.9 + 0.2 * furHash13(floor(vFurPos * uDensity));
+// Natural pigment: coat hexes are picked as swatches; real hair reads ~20% less saturated under the Punchy AgX look.
+float furL0 = dot(furCol, vec3(0.2126, 0.7152, 0.0722));
+furCol = mix(vec3(furL0), furCol, 0.8);
+#ifdef FUR_FEATHER
+{
+  // Imbricated contour feathers on the single base shell: staggered rows along the flow, each upstream feather
+  // overlapping the base of the next. lc = position inside the visible feather (y > 0 toward its rounded tip).
+  vec3 fF = vFeatherFlow - furNrm * dot(vFeatherFlow, furNrm);
+  fF = dot(fF, fF) > 1e-6 ? normalize(fF) : normalize(cross(furNrm, vec3(0.31, 0.95, 0.0)));
+  // Wings carry long flight feathers: narrow, ~2.5x longer cells lying in parallel strips, not round scallop rings.
+  float wingP = 1.0 - step(0.5, abs(vFurPart.x - 7.0));
+  vec2 q = vec2(dot(vFurPos, cross(furNrm, fF)), dot(vFurPos, fF)) * uDensity * 0.33 * vec2(1.0 + 0.5 * wingP, 1.0 - 0.6 * wingP);
+  float j = floor(q.y), odd = mod(j, 2.0) * 0.5;
+  vec2 c = vec2(floor(q.x - odd) + 0.5 + odd, j);
+  vec2 lc = (q - c) / vec2(0.62, 0.85);
+  if (dot(lc, lc) > 1.0) { odd = 0.5 - odd; c = vec2(floor(q.x - odd) + 0.5 + odd, j + 1.0); lc = (q - c) / vec2(0.62, 0.85); }
+  float fr = furHash13(vec3(c, vFurPart.x));
+  float detail = 1.0 - smoothstep(0.25, 0.7, length(fwidth(q))); // fade sub-pixel feather detail to its average
+  float barbs = 0.5 + 0.5 * sin((abs(lc.x) * 0.9 - lc.y * 0.45) * 64.0);
+  float shaft = 1.0 - smoothstep(0.015, 0.06, abs(lc.x));
+  // Each feather sits in the soft shadow of the one overlapping its base: rows read as scallops, not stripes.
+  float scallop = mix(1.0, 0.5, smoothstep(0.15, -0.9, lc.y) * smoothstep(1.0, 0.55, abs(lc.x) + max(-lc.y, 0.0) * 0.4));
+  scallop = mix(scallop, (1.0 - 0.3 * smoothstep(0.55, 0.95, abs(lc.x))) * mix(0.8, 1.0, smoothstep(-0.9, 0.2, lc.y)), wingP);
+  float shade = (0.94 + 0.06 * barbs) * (1.0 + 0.1 * shaft) * scallop * mix(1.0, 1.08, smoothstep(0.55, 0.95, length(lc)) * step(0.0, lc.y));
+  furCol *= mix(0.86, shade * (0.94 + 0.12 * fr), detail);
+  // Ruffled against the grain the vanes lift and scatter; smoothed with the grain they lie flat and glossy.
+  furFeatherBend = ((lc.y * 0.4 + 0.15) * detail + (fr - 0.5) * 0.25 * (1.0 + vRuffle * 4.0)) * (1.0 - vComb * 0.6) + vRuffle * 0.3;
+  float head = 1.0 - step(0.5, abs(vFurPart.x - 1.0)), neck = 1.0 - step(0.5, abs(vFurPart.x - 6.0));
+  furIrid = max(head, neck) * max(-uFeatC.w, 0.0);
+}
+#else
+// Inter-strand occlusion deepens toward the roots, but pale coats multiply-scatter light back out (white fur stays white)
+// and the light that survives in depth is tinted by every strand it bounced off (deeper = more saturated).
+float furDepth = 1.0 - smoothstep(0.0, 0.85, vShell);
+furCol *= mix(1.0, uRootShade, furDepth * (1.0 - 0.7 * smoothstep(0.25, 0.8, furL0)));
+furCol = max(mix(vec3(dot(furCol, vec3(0.2126, 0.7152, 0.0722))), furCol, 1.0 + 0.35 * furDepth), 0.0);
+#endif
 // Warm, slightly darker undercoat; guard hairs brighten toward their tips.
 furCol *= mix(vec3(0.97, 0.92, 0.865), vec3(1.0 + 0.1 * vShell), furGuardG);
 // Soft knee: snow-white coats stay below physical white (~0.92 albedo) without flattening strand-to-strand variation.
@@ -251,10 +331,25 @@ diffuseColor.a = furA;
 // (keeps shadows from three's light loop).
 const FRAG_LIGHT = /* glsl */ `
 void RE_Direct_Fur(const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in PhysicalMaterial material, inout ReflectedLight reflectedLight) {
+  #ifdef FUR_FEATHER
+    // Plumage: GGX on the curved vane + a thin-film sheen whose hue shifts with angle (structural colour).
+    vec3 fN = normalize(geometryNormal + normalize(vFeatherFlowView) * furFeatherBend);
+    RE_Direct_Physical(directLight, geometryPosition, fN, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
+    vec3 fH = normalize(directLight.direction + geometryViewDir);
+    // Drake crown: green at normal incidence sliding to violet at grazing angles.
+    vec3 film = mix(vec3(0.08, 0.75, 0.38), vec3(0.45, 0.2, 0.85), smoothstep(0.75, 0.2, dot(fN, geometryViewDir)));
+    reflectedLight.directSpecular += directLight.color * film * furIrid * pow(saturate(dot(fN, fH)), 10.0) * saturate(dot(fN, directLight.direction)) * 0.9;
+    return;
+  #endif
   vec3 T = normalize(vStrandView);
   // Stroked fur: tilt the shading normal along the comb/ruffle flow so brushed patches catch light like velvet.
   vec3 N = normalize(geometryNormal + T * (vComb * 0.45 + vRuffle * 0.25));
-  RE_Direct_Physical(directLight, geometryPosition, N, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
+  // Directional self-shadowing: light reaching depth (1 - h) crosses (1 - h) / cos(theta) of coat (Beer-Lambert), so grazing
+  // light leaves deep furrows; a share of what's lost multiply-scatters back out, tinted by the albedo (Yan 2015-style).
+  float furT = exp(-1.3 * (1.0 - vShell) / max(dot(geometryNormal, directLight.direction) + 0.3, 0.15));
+  IncidentLight furLight = directLight;
+  furLight.color *= furT + (1.0 - furT) * material.diffuseColor * 0.85;
+  RE_Direct_Physical(furLight, geometryPosition, N, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
   vec3 H = normalize(directLight.direction + geometryViewDir);
   float th = dot(T, H);
   float s1 = pow(sqrt(max(1.0 - th * th, 0.0)), 90.0);
@@ -269,7 +364,7 @@ void RE_Direct_Fur(const in IncidentLight directLight, const in vec3 geometryPos
   // Guard hairs carry the bright primary tip highlight; the matte undercoat only a soft one.
   float tip = mix(0.55, 1.35, furGuardG) * (0.3 + 0.7 * vShell);
   vec3 spec = (vec3(s1) * 0.14 + material.diffuseColor * s2 * 0.7) * uSpecStrength * (1.0 + vComb * 1.4) * tip * facing * (1.0 - 0.35 * pale);
-  reflectedLight.directSpecular += directLight.color * spec * wrap;
+  reflectedLight.directSpecular += directLight.color * spec * wrap * furT;
 
   // Backlit fur: light scattering forward through thin strands near the silhouette, only when the light is behind.
   float back = saturate(dot(-geometryViewDir, directLight.direction));
@@ -324,7 +419,7 @@ function makeCoatUniforms(coat: Coat, fur: SpeciesDef['fur'], seed: number) {
     uFeatA: { value: fv.a }, uFeatB: { value: fv.b }, uFeatC: { value: fv.c }, uFeatD: { value: fv.d },
     uPatternSeed: { value: seed },
     uDensity: { value: fur.density },
-    uThickness: { value: 0.42 },
+    uThickness: { value: 0.28 },
     uCurl: { value: fur.curl ?? 0 },
   };
 }
@@ -343,13 +438,19 @@ function applyCoat(u: ReturnType<typeof makeCoatUniforms>, coat: Coat) {
 /** Per-animal fur material + stroke ring buffer. */
 export class FurSkin {
   readonly material: THREE.MeshStandardMaterial;
+  /** Silhouette fins (focused animal only): same uniforms and shading, FUR_FIN variant. */
+  readonly finMaterial: THREE.MeshStandardMaterial;
   readonly uniforms;
   private cursor = 0;
 
-  constructor(private fur: SpeciesDef['fur'], coat: Coat, seed: number) {
+  /** featherRoughness > 0 = bird plumage on one base shell (no hair shells). */
+  constructor(private fur: SpeciesDef['fur'], coat: Coat, seed: number, featherRoughness = 0) {
+    const feathers = featherRoughness > 0;
     this.uniforms = {
       ...makeCoatUniforms(coat, fur, seed),
-      uShellCount: { value: LOD_SHELLS },
+      // Finer, denser strands read as hair rather than yarn (cost is per fragment, not per strand).
+      uDensity: { value: fur.density * 1.45 },
+      uShellCount: { value: feathers ? 1 : LOD_SHELLS },
       uFurLength: { value: fur.length },
       uLay: { value: fur.lay ?? 0.5 },
       uRootShade: { value: 0.5 },
@@ -362,23 +463,32 @@ export class FurSkin {
       uBreeze: furShared.uBreeze,
       uRimColor: furShared.uRimColor,
     };
-    const m = new THREE.MeshStandardMaterial({ roughness: 0.88, metalness: 0 });
-    m.alphaToCoverage = true; // soft strand edges under MSAA; plain discard stays the baseline cutout
-    m.onBeforeCompile = (shader) => {
-      Object.assign(shader.uniforms, this.uniforms);
-      let vs = injectChunk(shader.vertexShader, 'common', VERT_DECL);
-      vs = injectChunk(vs, 'begin_vertex', VERT_SHELL);
-      let fs = injectChunk(shader.fragmentShader, 'common', FRAG_DECL);
-      fs = injectChunk(fs, 'color_fragment', FRAG_COLOR, 'replace');
-      fs = injectChunk(fs, 'lights_physical_pars_fragment', FRAG_LIGHT);
-      fs = injectChunk(fs, 'opaque_fragment', FRAG_RIM, 'before');
-      // Shell normals aren't strand normals: full IBL specular would Fresnel-halo every silhouette in white.
-      fs = injectChunk(fs, 'lights_fragment_maps', 'radiance *= 0.25;');
-      shader.vertexShader = vs;
-      shader.fragmentShader = fs;
+    const make = (fin: boolean) => {
+      const m = new THREE.MeshStandardMaterial({ roughness: feathers && !fin ? featherRoughness : 0.88, metalness: 0 });
+      m.alphaToCoverage = true; // soft strand edges under MSAA; plain discard stays the baseline cutout
+      if (fin) { m.defines = { FUR_FIN: '' }; m.side = THREE.DoubleSide; }
+      else if (feathers) m.defines = { FUR_FEATHER: '' };
+      const key = fin ? 'wps-fur-fin-v1' : feathers ? 'wps-feather-v1' : 'wps-fur-v3';
+      m.onBeforeCompile = (shader) => {
+        Object.assign(shader.uniforms, this.uniforms);
+        let vs = injectChunk(shader.vertexShader, 'common', VERT_DECL);
+        vs = injectChunk(vs, 'begin_vertex', VERT_SHELL);
+        let fs = injectChunk(shader.fragmentShader, 'common', FRAG_DECL);
+        // Double-sided fins keep the coat normal on both faces (three would flip it on the back face).
+        if (fin) fs = injectChunk(fs, 'normal_fragment_begin', 'normal = normalize(vNormal); nonPerturbedNormal = normal;');
+        fs = injectChunk(fs, 'color_fragment', FRAG_COLOR, 'replace');
+        fs = injectChunk(fs, 'lights_physical_pars_fragment', FRAG_LIGHT);
+        fs = injectChunk(fs, 'opaque_fragment', FRAG_RIM, 'before');
+        // Shell normals aren't strand normals: full IBL specular would Fresnel-halo every silhouette in white.
+        fs = injectChunk(fs, 'lights_fragment_maps', feathers && !fin ? 'radiance *= 0.6;' : 'radiance *= 0.25;');
+        shader.vertexShader = vs;
+        shader.fragmentShader = fs;
+      };
+      m.customProgramCacheKey = () => key;
+      return m;
     };
-    m.customProgramCacheKey = () => 'wps-fur-v2';
-    this.material = m;
+    this.material = make(false);
+    this.finMaterial = make(true);
   }
 
   setCoat(coat: Coat) { applyCoat(this.uniforms, coat); }
@@ -402,7 +512,7 @@ export class FurSkin {
     this.cursor = 0;
   }
 
-  dispose() { this.material.dispose(); }
+  dispose() { this.material.dispose(); this.finMaterial.dispose(); }
 }
 
 /**

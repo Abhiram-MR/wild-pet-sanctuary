@@ -91,7 +91,9 @@ export class PettingHand {
         else j.position.set(0, 0, f.len * segs[i - 1]);
         const L = f.len * k, r = f.r * (1 - i * 0.1);
         const seg = new THREE.CapsuleGeometry(r, Math.max(L - r, 0.01), 5, 12).rotateX(Math.PI / 2).scale(1, 0.85, 1).translate(0, 0, L / 2);
-        part(seg, j, i === 2 ? (p) => THREE.MathUtils.smoothstep(p.z / L, 0.3, 1) : () => 0);
+        taper(seg, L, i === 2 ? 0.2 : 0.1);
+        // Knuckle creases flush at the joint ends; the fingertip pad warms up.
+        part(seg, j, (p) => (i === 2 ? THREE.MathUtils.smoothstep(p.z / L, 0.3, 1) : 0) - 0.45 * crease(p.z / L));
         if (i === 2) part(new THREE.SphereGeometry(r * 0.72, 12, 8).scale(1, 0.35, 1.2).translate(0, r * 0.62, L * 0.62), j, () => 0, true);
         parent.add(j);
         joints.push(j);
@@ -106,7 +108,9 @@ export class PettingHand {
       if (i === 0) { j.position.set(0.36, 0.09, -0.12); j.rotation.set(0.25, 0.75, -0.35); }
       else j.position.set(0, 0, [0.3, 0.26][i - 1]);
       const r = 0.095 - i * 0.008;
-      part(new THREE.CapsuleGeometry(r, L - r * 0.5, 5, 12).rotateX(Math.PI / 2).translate(0, 0, L / 2), j, i === 2 ? (p) => THREE.MathUtils.smoothstep(p.z / L, 0.3, 1) : () => 0);
+      const seg = new THREE.CapsuleGeometry(r, L - r * 0.5, 5, 12).rotateX(Math.PI / 2).translate(0, 0, L / 2);
+      taper(seg, L, i === 2 ? 0.18 : 0.08);
+      part(seg, j, (p) => (i === 2 ? THREE.MathUtils.smoothstep(p.z / L, 0.3, 1) : 0) - 0.45 * crease(p.z / L));
       if (i === 2) part(new THREE.SphereGeometry(r * 0.7, 12, 8).scale(1, 0.35, 1.2).translate(0, r * 0.6, L * 0.6), j, () => 0, true);
       parent.add(j);
       this.thumb.push(j);
@@ -120,7 +124,8 @@ export class PettingHand {
     this.hand.traverse((o) => { if (o instanceof THREE.Bone) bones.push(o); });
     const nailTint = new THREE.Color('#f3c9b4'), base = new THREE.Color('#e9b48f');
     nailTint.setRGB(nailTint.r / base.r, nailTint.g / base.g, nailTint.b / base.b);
-    const rosy = new THREE.Color(1.02, 0.86, 0.82), lp = new THREE.Vector3();
+    // warm > 0 blends toward rosy fingertip/palm tones, warm < 0 toward the redder, darker skin of knuckle creases.
+    const rosy = new THREE.Color(1.02, 0.86, 0.82), crimp = new THREE.Color(0.84, 0.66, 0.6), lp = new THREE.Vector3();
     const baked = parts.map(({ g, bone, nail, warm }) => {
       const geo = g.index ? g.toNonIndexed() : g;
       geo.deleteAttribute('uv');
@@ -129,9 +134,10 @@ export class PettingHand {
       const bi = bones.indexOf(bone);
       for (let i = 0; i < n; i++) {
         lp.fromBufferAttribute(geo.getAttribute('position'), i);
-        const c = nail ? nailTint : new THREE.Color(1, 1, 1).lerp(rosy, warm(lp));
+        const wv = warm(lp);
+        const c = nail ? nailTint : new THREE.Color(1, 1, 1).lerp(wv >= 0 ? rosy : crimp, Math.abs(wv));
         col.set([c.r, c.g, c.b], i * 3);
-        gloss.set(nail ? [0.3, 0.6, 0.2] : [0.58, 0.12, 0.45], i * 3);
+        gloss.set(nail ? [0.3, 0.6, 0.2] : [0.52, 0.3, 0.38], i * 3);
         si[i * 4] = bi; sw[i * 4] = 1;
       }
       geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
@@ -302,21 +308,41 @@ export class PettingHand {
 /** Skin: RGB-wrapped diffuse (red scatters furthest past the terminator), backlit finger glow, lipid clearcoat. */
 function skinMaterial() {
   const m = new THREE.MeshPhysicalMaterial({
-    color: '#e9b48f', vertexColors: true, roughness: 0.58, sheen: 0.6, sheenColor: new THREE.Color('#ffb08a'), sheenRoughness: 0.5,
-    clearcoat: 0.12, clearcoatRoughness: 0.45,
+    // Less saturated, slightly olive-warm base than a peach toy tone; sebum layer = thin rough clearcoat; faint vellus sheen.
+    color: '#d7a487', vertexColors: true, roughness: 0.52, sheen: 0.25, sheenColor: new THREE.Color('#e8c4b0'), sheenRoughness: 0.6,
+    clearcoat: 0.3, clearcoatRoughness: 0.38,
   });
   m.onBeforeCompile = (shader) => {
-    shader.vertexShader = injectChunk(shader.vertexShader, 'common', 'attribute vec3 aGloss; varying vec3 vGloss;');
-    shader.vertexShader = injectChunk(shader.vertexShader, 'begin_vertex', 'vGloss = aGloss;');
-    shader.fragmentShader = injectChunk(shader.fragmentShader, 'common', 'varying vec3 vGloss;');
-    shader.fragmentShader = injectChunk(shader.fragmentShader, 'roughnessmap_fragment', 'roughnessFactor = vGloss.x;');
+    shader.vertexShader = injectChunk(shader.vertexShader, 'common', 'attribute vec3 aGloss; varying vec3 vGloss; varying vec3 vSkinP;');
+    shader.vertexShader = injectChunk(shader.vertexShader, 'begin_vertex', 'vGloss = aGloss; vSkinP = position;');
+    shader.fragmentShader = injectChunk(shader.fragmentShader, 'common', /* glsl */ `
+      varying vec3 vGloss; varying vec3 vSkinP;
+      float skinHash(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+      float skinNoise(vec3 p) {
+        vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(mix(skinHash(i), skinHash(i + vec3(1, 0, 0)), f.x), mix(skinHash(i + vec3(0, 1, 0)), skinHash(i + vec3(1, 1, 0)), f.x), f.y),
+                   mix(mix(skinHash(i + vec3(0, 0, 1)), skinHash(i + vec3(1, 0, 1)), f.x), mix(skinHash(i + vec3(0, 1, 1)), skinHash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+      }`);
+    // Micro relief (pores + fine creases) as a screen-space bump, faded where it would alias; also mottles colour and gloss.
+    shader.fragmentShader = injectChunk(shader.fragmentShader, 'color_fragment', /* glsl */ `
+      float skinMot = skinNoise(vSkinP * 9.0);
+      diffuseColor.rgb *= mix(vec3(0.95, 0.97, 1.0), vec3(1.04, 0.98, 0.96), skinMot);`);
+    shader.fragmentShader = injectChunk(shader.fragmentShader, 'roughnessmap_fragment', 'roughnessFactor = vGloss.x + (skinMot - 0.5) * 0.16;');
+    shader.fragmentShader = injectChunk(shader.fragmentShader, 'normal_fragment_maps', /* glsl */ `
+      {
+        float pore = skinNoise(vSkinP * 160.0) * 0.6 + skinNoise(vSkinP * vec3(60.0, 60.0, 260.0)) * 0.4;
+        float relief = pore * 0.0009 * (1.0 - smoothstep(0.4, 1.2, length(fwidth(vSkinP * 160.0))));
+        vec3 sp = -vViewPosition, sx = dFdx(sp), sy = dFdy(sp), r1 = cross(sy, normal), r2 = cross(normal, sx);
+        float det = dot(sx, r1);
+        normal = normalize(abs(det) * normal - sign(det) * (dFdx(relief) * r1 + dFdy(relief) * r2));
+      }`);
     shader.fragmentShader = injectChunk(shader.fragmentShader, 'lights_physical_fragment',
       'material.clearcoat = vGloss.y; material.clearcoatRoughness = min(max(vGloss.z, 0.045) + geometryRoughness, 1.0);');
     shader.fragmentShader = injectChunk(shader.fragmentShader, 'lights_physical_pars_fragment', /* glsl */ `
       void RE_Direct_Skin(const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in PhysicalMaterial material, inout ReflectedLight reflectedLight) {
         RE_Direct_Physical(directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
         float ndl = dot(geometryNormal, directLight.direction);
-        vec3 w = vec3(0.5, 0.22, 0.12);
+        vec3 w = vec3(0.62, 0.26, 0.13); // red light diffuses furthest under skin: soft, warm terminator
         vec3 wrapped = clamp((ndl + w) / (1.0 + w), 0.0, 1.0) - clamp(ndl, 0.0, 1.0);
         reflectedLight.directDiffuse += directLight.color * wrapped * BRDF_Lambert(material.diffuseColor);
         // Thin fingers glow warm red-orange when the light is behind them.
@@ -327,9 +353,22 @@ function skinMaterial() {
       #undef RE_Direct
       #define RE_Direct RE_Direct_Skin`);
   };
-  m.customProgramCacheKey = () => 'wps-hand-skin-v1';
+  m.customProgramCacheKey = () => 'wps-hand-skin-v2';
   return m;
 }
+
+/** Narrow a +Z capsule toward its tip (fingers taper; capsules read as toy rods). */
+function taper(g: THREE.BufferGeometry, L: number, k: number) {
+  const p = g.getAttribute('position');
+  for (let i = 0; i < p.count; i++) {
+    const s = 1 - k * THREE.MathUtils.clamp(p.getZ(i) / L, 0, 1);
+    p.setXY(i, p.getX(i) * s, p.getY(i) * s);
+  }
+  g.computeVertexNormals();
+}
+
+/** 1 at a phalanx's joint ends, 0 mid-segment. */
+const crease = (u: number) => Math.max(1 - THREE.MathUtils.smoothstep(u, 0.02, 0.16), THREE.MathUtils.smoothstep(u, 0.86, 1.0)) * 0.6;
 
 function linenWeave() {
   const c = document.createElement('canvas');

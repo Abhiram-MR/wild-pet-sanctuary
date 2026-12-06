@@ -43,6 +43,10 @@ function legPhase(gait: Gait, front: boolean, side: number) {
 const damp = (k: number, dt: number) => 1 - Math.exp(-k * dt);
 const _v = new THREE.Vector3();
 const _w = new THREE.Vector3();
+const _a = new THREE.Vector3();
+const _X = new THREE.Vector3(1, 0, 0);
+/** Angle of a bone offset in the leg's sagittal (y, z) plane; rotation.x adds to it. */
+const sagAngle = (v: THREE.Vector3) => Math.atan2(v.z, v.y);
 
 export class AnimalAgent {
   readonly rig: AnimalRig;
@@ -270,12 +274,49 @@ export class AnimalAgent {
     this.pos.y += (y - this.pos.y) * damp(10, dt);
     const fx = Math.sin(this.yaw) * 0.5, fz = Math.cos(this.yaw) * 0.5;
     const slope = this.swimming ? 0 : (world.heightAt(this.pos.x + fx, this.pos.z + fz) - world.heightAt(this.pos.x - fx, this.pos.z - fz)) / 1.0;
+    // Bank gently with the side slope too, so the body sits on the hill rather than hovering level over it.
+    const side = this.swimming ? 0 : (world.heightAt(this.pos.x + fz * 0.6, this.pos.z - fx * 0.6) - world.heightAt(this.pos.x - fz * 0.6, this.pos.z + fx * 0.6)) / 0.6;
     const root = this.rig.root;
     root.position.copy(this.pos);
-    root.rotation.set(-Math.atan(slope) * 0.6, this.yaw, 0, 'YXZ');
+    root.rotation.set(-Math.atan(slope) * 0.6, this.yaw, Math.atan(side) * 0.35, 'YXZ');
 
     this.updateBliss(dt);
     this.animate(dt, t);
+    if (sp.plan !== 'bird') this.plantFeet(world);
+  }
+
+  /**
+   * Analytic 2-bone leg IK: each paw's ankle moves by the gap between the real terrain under it and the body's own
+   * ground plane, so paws plant on slopes and steps (swinging paws keep their lift above the real ground).
+   */
+  private plantFeet(world: AgentWorld) {
+    const w = (1 - this.p.sit) * (1 - this.p.swim);
+    if (w < 0.01) return;
+    const r = this.rig, root = r.root, H = this.species.body.legs;
+    root.updateMatrixWorld(true);
+    for (const leg of r.legs) {
+      const { upper: up, lower: lo, foot: ft } = leg;
+      const a = lo.position.length(), b = ft.position.length();
+      const t1 = up.rotation.x, t2 = lo.rotation.x;
+      // Current ankle in the hip bone's parent space (legs only rotate about local X, so the chain stays in y-z).
+      const ank = _a.copy(ft.position).applyAxisAngle(_X, t1 + t2).add(_v.copy(lo.position).applyAxisAngle(_X, t1)).add(up.position);
+      const parent = up.parent!;
+      parent.localToWorld(ank);
+      root.worldToLocal(_w.copy(ank)).setY(0);
+      root.localToWorld(_w);
+      const delta = THREE.MathUtils.clamp(world.heightAt(_w.x, _w.z) - _w.y, -H * 0.45 * this.size, H * 0.45 * this.size) * w;
+      if (Math.abs(delta) < 1e-4) continue;
+      ank.y += delta;
+      parent.worldToLocal(ank).sub(up.position);
+      const d = THREE.MathUtils.clamp(Math.hypot(ank.y, ank.z), Math.abs(a - b) + 1e-4, (a + b) * 0.999);
+      const bend = Math.sign(Math.sin(sagAngle(ft.position) - sagAngle(lo.position) + t2)) || 1;
+      const phi = bend * (Math.PI - Math.acos(THREE.MathUtils.clamp((a * a + b * b - d * d) / (2 * a * b), -1, 1)));
+      const n1 = sagAngle(ank) - Math.atan2(b * Math.sin(phi), a + b * Math.cos(phi)) - sagAngle(lo.position);
+      const n2 = phi - (sagAngle(ft.position) - sagAngle(lo.position));
+      up.rotation.x = n1;
+      lo.rotation.x = n2;
+      ft.rotation.x -= n1 - t1 + n2 - t2; // keep the paw's pitch, so it stays flat on the ground
+    }
   }
 
   private updateBliss(dt: number) {

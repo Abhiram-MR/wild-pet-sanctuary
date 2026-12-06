@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { SpeciesDef } from '../data/species';
-import { FurSkin, LOD_SHELLS, furDepthMaterial, furShared, injectChunk } from './FurShader';
+import { FurSkin, furDepthMaterial, furShared, injectChunk } from './FurShader';
 
 /**
  * Procedural articulated animals.
@@ -33,6 +33,8 @@ export interface AnimalRig {
   wings: THREE.Bone[];
   legs: LegRig[];
   fur: THREE.SkinnedMesh;
+  /** Silhouette fins, shown only on the focused animal. */
+  fins: THREE.SkinnedMesh;
   details: THREE.SkinnedMesh;
   furSkin: FurSkin;
   hulls: Hull[];
@@ -67,6 +69,7 @@ const MAT: Record<'base' | 'eye' | 'nose' | 'matte' | 'beak' | 'keratin' | 'scal
   keratin: [0.65, 0.12, 0.4, 0], // horns, hooves
   scales: [0.6, 0.1, 0.4, 0],  // bird feet
 };
+/** slit: |value| = lid aperture half-height (eye-local), sign < 0 = vertical slit pupil. */
 interface EyeFrame { x: V3; z: V3; slit: number }
 interface VertexExtra { flow?: V3; part?: [number, number, number, number]; loc?: V3; color?: THREE.Color; mat?: MatProps; eye?: EyeFrame & { local: V3 } }
 interface Sample extends VertexExtra { p: V3; core: V3; b0: number; b1: number; w1: number }
@@ -75,6 +78,8 @@ class Geo {
   pos: number[] = []; nor: number[] = []; si: number[] = []; sw: number[] = [];
   flow: number[] = []; part: number[] = []; loc: number[] = []; col: number[] = []; idx: number[] = [];
   mat: number[] = []; eyeL: number[] = []; eyeX: number[] = []; eyeZ: number[] = [];
+  /** Grid edges (vertex index pairs), for silhouette fins. */
+  edges: number[] = [];
   get count() { return this.pos.length / 3; }
 
   vert(s: Sample, n: V3) {
@@ -129,8 +134,50 @@ class Geo {
         const a = base + i * (cols + 1) + j, b = a + cols + 1;
         this.tri(a, b, a + 1);
         this.tri(b, b + 1, a + 1);
+        this.edges.push(a, a + 1, a, b);
       }
     }
+  }
+
+  /**
+   * One root->tip quad per coat edge (the shader extrudes tips like a top shell and collapses non-silhouette fins).
+   * Root/tip vertices are shared per edge direction (fins are vertex-bound: skinning + the stroke loop), carrying the
+   * running arc length along their grid line so hair spacing stays continuous from quad to quad.
+   */
+  fins() {
+    const src: [number[], number][] = [[this.pos, 3], [this.nor, 3], [this.si, 4], [this.sw, 4], [this.flow, 3], [this.part, 4], [this.loc, 3]];
+    const out = src.map(() => [] as number[]), fin: number[] = [], idx: number[] = [];
+    const P = this.pos;
+    const arc = [new Map<number, number>(), new Map<number, number>()], slot = new Map<number, number>();
+    const vtx = (v: number, f: number, h: number) => {
+      const key = (v * 2 + f) * 2 + h;
+      let i = slot.get(key);
+      if (i === undefined) {
+        slot.set(key, i = fin.length / 2);
+        src.forEach(([arr, n], k) => { for (let c = 0; c < n; c++) out[k].push(arr[v * n + c]); });
+        fin.push(arc[f].get(v)!, h);
+      }
+      return i;
+    };
+    // surface() pushes (along v, along u) pairs in grid order, so every line's arc length accumulates root-first.
+    for (let e = 0; e < this.edges.length; e += 2) {
+      const a = this.edges[e], b = this.edges[e + 1], f = (e >> 1) & 1;
+      const len = Math.hypot(P[b * 3] - P[a * 3], P[b * 3 + 1] - P[a * 3 + 1], P[b * 3 + 2] - P[a * 3 + 2]);
+      if (!arc[f].has(a)) arc[f].set(a, ((a * 0.6180339) % 1) * 10);
+      arc[f].set(b, arc[f].get(a)! + len);
+      // Collapsed ellipsoid poles; thin ear flaps are all edge, so fins would comb them into spiky fringes.
+      if (len < 1e-4 || this.part[a * 4] === PART.ear) continue;
+      const r0 = vtx(a, f, 0), r1 = vtx(b, f, 0), t0 = vtx(a, f, 1), t1 = vtx(b, f, 1);
+      idx.push(r0, r1, t0, r1, t1, t0);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setIndex(idx);
+    ['position', 'normal', 'skinIndex', 'skinWeight', 'furFlow', 'furPart', 'furLocal'].forEach((name, k) => {
+      const n = src[k][1];
+      g.setAttribute(name, k === 2 ? new THREE.Uint16BufferAttribute(out[k], n) : new THREE.Float32BufferAttribute(out[k], n));
+    });
+    g.setAttribute('furFin', new THREE.Float32BufferAttribute(fin, 2));
+    return g;
   }
 
   attributes(g: THREE.BufferGeometry, fur: boolean) {
@@ -219,7 +266,8 @@ interface EllOpts {
   deform?: (d: V3, local: V3) => void;
   part?: number;
   lenMul?: number;
-  flow?: V3;
+  /** Coat flow; a function gets the unit direction `d` (before `rotation`). */
+  flow?: V3 | ((d: V3) => V3);
   loc?: (p: V3) => V3;
   color?: THREE.Color;
   mat?: MatProps;
@@ -237,7 +285,7 @@ function ellipsoid(geo: Geo, o: EllOpts) {
     const p = local.add(o.center);
     return {
       p, core: o.center, b0: o.bone, b1: o.bone, w1: 0,
-      flow: o.flow, part: [o.part ?? 0, u, o.lenMul ?? 1, 0], loc: o.loc ? o.loc(p) : ZERO, color: o.color,
+      flow: typeof o.flow === 'function' ? o.flow(d) : o.flow, part: [o.part ?? 0, u, o.lenMul ?? 1, 0], loc: o.loc ? o.loc(p) : ZERO, color: o.color,
       mat: o.mat, eye: o.eye && { ...o.eye, local: d.clone() },
     };
   });
@@ -269,6 +317,7 @@ function getDetailMaterial() {
     shader.fragmentShader = injectChunk(shader.fragmentShader, 'common', /* glsl */ `
       uniform float uNight; uniform float uTime;
       varying vec4 vMat; varying vec4 vEyeL; varying vec3 vEyeX; varying vec3 vEyeZ;
+      float eyeLid = 0.0; // 1 on the eyeball outside the lid aperture: rendered as dry, dark lid margin
       float eyeHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
       float eyeNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
         return mix(mix(eyeHash(i), eyeHash(i + vec2(1, 0)), f.x), mix(eyeHash(i + vec2(0, 1)), eyeHash(i + vec2(1, 1)), f.x), f.y); }`);
@@ -278,36 +327,48 @@ function getDetailMaterial() {
         vec3 ex = normalize(vEyeX), ez = normalize(vEyeZ), ey = normalize(cross(ez, ex));
         vec3 lv = vec3(dot(eV, ex), dot(eV, ey), dot(eV, ez));
         vec3 el = normalize(vEyeL.xyz);
-        vec2 uv = el.xy / 0.86;                       // iris fills 86% of the visible eyeball
-        // Concave iris under a refracting cornea: it slides against the view direction (parallax).
-        uv -= lv.xy / max(lv.z, 0.3) * 0.16 * (1.0 - min(dot(uv, uv), 1.0));
+        // Snell refraction through the aqueous cornea (IOR 1.336) onto the flat iris plane (z = 0.5, radius 0.86): the iris
+        // magnifies and slides correctly with the view instead of being painted on the bulge.
+        vec3 rd = refract(-lv, el, 1.0 / 1.336);
+        vec2 uv = el.z > 0.5 && rd.z < -0.05 ? (el.xy + rd.xy * (0.5 - el.z) / rd.z) / 0.86 : el.xy / 0.86;
         float r = length(uv), ang = atan(uv.y, uv.x);
         vec3 iris = diffuseColor.rgb;
         float fib = eyeNoise(vec2(ang * 7.0, r * 2.5)) * 0.6 + eyeNoise(vec2(ang * 23.0, r * 6.0)) * 0.4;
         iris *= mix(0.62, 1.3, fib);                                             // radial fibre streaks
         iris = mix(iris * vec3(1.35, 1.1, 0.7), iris, smoothstep(0.32, 0.6, r)); // warm collarette round the pupil
         iris *= mix(1.0, 0.22, smoothstep(0.74, 0.98, r));                       // dark limbal ring
+        #if NUM_DIR_LIGHTS > 0
+          // The cornea focuses the key light into a bright crescent on the far side of the iris.
+          vec3 eL = directionalLights[0].direction, ll = vec3(dot(eL, ex), dot(eL, ey), dot(eL, ez));
+          iris *= 1.0 + 1.8 * (1.0 - uNight) * smoothstep(0.1, 0.85, -dot(uv / max(r, 1e-3), normalize(ll.xy + 1e-4)))
+                * smoothstep(0.35, 0.8, r) * (1.0 - smoothstep(0.85, 0.98, r)) * clamp(ll.z + 0.4, 0.0, 1.0);
+        #endif
         // Pupils dilate at night; felines get a crisp vertical slit.
-        float pd = vEyeL.w > 0.5 ? length(vec2(uv.x / mix(0.1, 0.42, uNight), uv.y / 0.88)) : r / mix(0.36, 0.6, uNight);
+        float pd = vEyeL.w < 0.0 ? length(vec2(uv.x / mix(0.1, 0.42, uNight), uv.y / 0.88)) : r / mix(0.36, 0.6, uNight);
         float aa = fwidth(pd) * 1.2;
         vec3 ecol = mix(iris, vec3(0.01, 0.008, 0.008), 1.0 - smoothstep(1.0 - aa, 1.0 + aa, pd));
         ecol = mix(ecol, vec3(0.3, 0.24, 0.19), smoothstep(1.0, 1.06, r));       // sliver of sclera
         diffuseColor.rgb = ecol * smoothstep(-0.2, 0.3, el.z);
+        // Lid aperture (almond for mammals, round for birds): the eyeball outside it reads as the dark lid margin.
+        float ap = abs(vEyeL.w);
+        float lidY = ap * sqrt(max(1.0 - el.x * el.x / 0.92, 0.0));
+        eyeLid = smoothstep(-0.02, 0.04, abs(el.y) - lidY);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.03, 0.022, 0.018), eyeLid);
       }`);
-    shader.fragmentShader = injectChunk(shader.fragmentShader, 'roughnessmap_fragment', 'roughnessFactor = vMat.x;');
+    shader.fragmentShader = injectChunk(shader.fragmentShader, 'roughnessmap_fragment', 'roughnessFactor = mix(vMat.x, 0.75, eyeLid);');
     shader.fragmentShader = injectChunk(shader.fragmentShader, 'lights_physical_fragment', /* glsl */ `
-      material.clearcoat = vMat.y;
+      material.clearcoat = vMat.y * (1.0 - eyeLid);
       material.clearcoatRoughness = min(max(vMat.z, 0.045) + geometryRoughness, 1.0);`);
     // scene.environmentIntensity overrides material.envMapIntensity, so the eyes' stronger env reflection is applied here.
     shader.fragmentShader = injectChunk(shader.fragmentShader, 'lights_fragment_maps', 'if (vMat.w > 0.5) { clearcoatRadiance *= 1.8; radiance *= 1.8; }');
     // A soft key-light glint keeps eyes alive in any light; it twinkles faintly at night.
     shader.fragmentShader = injectChunk(shader.fragmentShader, 'emissivemap_fragment', /* glsl */ `
-      if (vMat.w > 0.5) {
+      if (vMat.w > 0.5 && eyeLid < 0.5) {
         float glint = smoothstep(0.97, 0.992, dot(reflect(-normalize(vViewPosition), normal), normalize(vec3(-0.35, 0.55, 0.76))));
         totalEmissiveRadiance += vec3(0.9, 0.95, 1.0) * glint * mix(0.45, 0.8 * (0.75 + 0.25 * sin(uTime * 2.3 + vEyeL.x * 40.0)), uNight);
       }`);
   };
-  m.customProgramCacheKey = () => 'wps-detail-v2';
+  m.customProgramCacheKey = () => 'wps-detail-v3';
   detailMaterial = m;
   return m;
 }
@@ -522,7 +583,8 @@ export function buildAnimal(sp: SpeciesDef, coatIndex: number, seed: number): An
   const owl = sp.head.beak === 'owl';
   ellipsoid(fur, {
     center: lay.head, radii: lay.headR, bone: bi(head), rows: 22, cols: 26,
-    part: PART.head, lenMul: owl ? 0.9 : 0.72, flow: v3(0, -0.35, -1),
+    // Face hair radiates back from the muzzle; a constant backward flow would stand straight up on the face front.
+    part: PART.head, lenMul: owl ? 0.9 : 0.38, flow: (d) => v3(d.x * 1.5, d.y * 1.5 - 0.3, -1),
     loc: headLoc,
     deform: (d, local) => {
       if (owl && d.z > 0) local.z *= 1 - 0.3 * d.z;
@@ -550,7 +612,7 @@ export function buildAnimal(sp: SpeciesDef, coatIndex: number, seed: number): An
     tube(fur, {
       points: [m0, m1, m2], bones: [bi(head), bi(head), bi(head)], up: v3(0, 1, 0), rows: 12, cols: 18,
       radius: (u) => { const r = lerp(r0, r1, u) * cap(u, 0.32, false, true); return [r, r * 0.82]; },
-      part: PART.muzzle, lenMul: () => 0.35, flowSign: -1, loc: headLoc,
+      part: PART.muzzle, lenMul: () => 0.28, flowSign: -1, loc: headLoc,
     });
     noseTip = m2.clone().add(v3(0, r1 * 0.35, -r1 * 0.12));
   }
@@ -603,14 +665,14 @@ export function buildAnimal(sp: SpeciesDef, coatIndex: number, seed: number): An
     const ed = (owl ? v3(0.36 * side, 0.14, 0.92) : sp.head.lateralEyes ? v3(0.74 * side, 0.26, 0.62) : v3(0.44 * side, 0.22, 0.87)).normalize();
     const surf = lay.head.clone().add(ed.clone().multiply(lay.headR).multiplyScalar(owl ? 0.82 : 1));
     const nrm = ed.clone().divide(lay.headR).normalize();
-    const center = surf.clone().addScaledVector(nrm, -eyeR * 0.35);
+    const center = surf.clone().addScaledVector(nrm, -eyeR * (sp.plan === 'bird' ? 0.35 : 0.45));
     const eb = bone(`eye_${side}`, head, center);
     const lb = bone(`lid_${side}`, head, center.clone().addScaledVector(nrm, eyeR * 0.72));
     eyes.push(eb); lids.push(lb);
     const q = new THREE.Quaternion().setFromUnitVectors(v3(0, 0, 1), nrm);
     ellipsoid(det, {
       center, radii: v3(eyeR, eyeR, eyeR), rotation: q, bone: bi(eb), rows: 14, cols: 18, color: iris, mat: MAT.eye,
-      eye: { x: v3(1, 0, 0).applyQuaternion(q), z: nrm.clone(), slit: sp.head.slitPupil ? 1 : 0 },
+      eye: { x: v3(1, 0, 0).applyQuaternion(q), z: nrm.clone(), slit: (sp.head.slitPupil ? -1 : 1) * (owl ? 0.86 : sp.plan === 'bird' ? 0.95 : sp.head.slitPupil ? 0.64 : 0.72) },
     });
     // ^_^ arc: a half torus facing outward along the eye normal.
     const arc = new THREE.TorusGeometry(eyeR * 0.78, eyeR * 0.17, 6, 14, Math.PI);
@@ -642,11 +704,13 @@ export function buildAnimal(sp: SpeciesDef, coatIndex: number, seed: number): An
   } else {
     const nr = S * 0.14 * (sp.head.snoutWidth ?? 0.8);
     ellipsoid(det, { center: noseTip, radii: v3(nr, nr * 0.62, nr * 0.55), bone: bi(head), rows: 8, cols: 12, color: noseC, mat: MAT.nose });
-    const mouthC = new THREE.Color('#3a2620');
+    const mouthC = new THREE.Color('#1c1412');
     for (const side of [1, -1]) {
-      const m = new THREE.TorusGeometry(nr * 0.55, nr * 0.1, 4, 8, Math.PI);
+      // A thin, shallow lip line set back under the nose (a round "w" reads as a cartoon smile).
+      const m = new THREE.TorusGeometry(nr * 0.7, nr * 0.05, 4, 10, Math.PI);
       m.rotateZ(Math.PI);
-      m.translate(noseTip.x + side * nr * 0.52, noseTip.y - nr * 1.15, noseTip.z - nr * 0.15);
+      m.scale(1, 0.45, 1);
+      m.translate(noseTip.x + side * nr * 0.66, noseTip.y - nr * 1.25, noseTip.z - nr * 0.4);
       appendGeometry(det, m, bi(head), mouthC, MAT.matte);
       m.dispose();
     }
@@ -748,27 +812,32 @@ export function buildAnimal(sp: SpeciesDef, coatIndex: number, seed: number): An
   });
 
   // ── meshes ──
-  const furSkin = new FurSkin(sp.fur, sp.coats[coatIndex] ?? sp.coats[0], seed);
+  // Birds wear plumage shaded on the single base shell instead of mammal hair shells.
+  const furSkin = new FurSkin(sp.fur, sp.coats[coatIndex] ?? sp.coats[0], seed, sp.plan !== 'bird' ? 0 : owl ? 0.85 : 0.55);
   const furGeo = fur.attributes(new THREE.InstancedBufferGeometry(), true) as THREE.InstancedBufferGeometry;
-  furGeo.instanceCount = LOD_SHELLS;
+  furGeo.instanceCount = furSkin.uniforms.uShellCount.value;
   const detGeo = det.attributes(new THREE.BufferGeometry(), false);
 
   const root = new THREE.Group();
   root.add(pelvis);
   const furMesh = new THREE.SkinnedMesh(furGeo, furSkin.material);
+  const finMesh = new THREE.SkinnedMesh(fur.fins(), furSkin.finMaterial);
+  finMesh.visible = false;
   const detMesh = new THREE.SkinnedMesh(detGeo, getDetailMaterial());
-  root.add(furMesh, detMesh);
+  root.add(furMesh, finMesh, detMesh);
   root.updateMatrixWorld(true);
   const skeleton = new THREE.Skeleton(bones);
   furMesh.bind(skeleton);
+  finMesh.bind(skeleton);
   detMesh.bind(skeleton);
   const height = lay.top + (sp.plan === 'bird' ? 0 : S * 0.2);
   const radius = Math.max(sp.body.length * 0.75, height * 0.75, lay.head.length() * 1.1) + 0.2;
-  for (const m of [furMesh, detMesh]) {
-    m.castShadow = true;
+  for (const m of [furMesh, finMesh, detMesh]) {
     m.receiveShadow = true;
     m.boundingSphere = new THREE.Sphere(v3(0, height * 0.5, 0), radius);
   }
+  furMesh.castShadow = true;
+  detMesh.castShadow = false; // fur hull already casts the full silhouette; skips 18 extra skinned shadow draws
   // Shadows come from the opaque skin shell only: shells 1..N-1 add strands, not silhouette, so the shadow
   // pass draws 1 instance instead of 4/20 and the depth material skips the alpha-to-coverage clone per animal.
   furMesh.customDepthMaterial = furDepthMaterial;
@@ -798,7 +867,7 @@ export function buildAnimal(sp: SpeciesDef, coatIndex: number, seed: number): An
 
   return {
     species: sp, root, pelvis, hips, chest, hipsGirth, chestGirth, neck: [neck0, neck1], head, ears, eyes, lids, tail, wings, legs,
-    fur: furMesh, details: detMesh, furSkin, hulls,
+    fur: furMesh, fins: finMesh, details: detMesh, furSkin, hulls,
     dims: { length: L, height, legs: sp.body.legs, radius, headHeight: lay.head.y + S, headForward: lay.head.z },
   };
 }
@@ -884,6 +953,7 @@ export function createContactShadows(count: number) {
 
 export function disposeRig(rig: AnimalRig) {
   rig.fur.geometry.dispose();
+  rig.fins.geometry.dispose();
   rig.details.geometry.dispose();
   rig.furSkin.dispose();
   rig.fur.skeleton.dispose();
